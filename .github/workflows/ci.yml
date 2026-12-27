@@ -1,106 +1,10 @@
-# Every push and merge request: the audit of the installed dependencies, which stops the job at an advisory
-# rated high or critical, lint, types, the build and the unit tests. The build comes before the unit tests,
-# since the loader's size test bundles the stylesheet that the build of @tensorpass/aiconnect-react writes.
-# A second job builds, tests and runs the release checks on Windows, where npm runs the package scripts in
-# cmd.exe, so a script that calls a Unix command such as rm or cp fails there, and where npm is npm.cmd, which
-# Node starts only through a shell.
-# A third job runs the demo's Playwright tests in Chromium with no wallet installed, so a change to the
-# modules, the connect window or the demo meets them on every pull request. It keeps no retry, so a test that
-# fails at random shows here and gets fixed at its source. Its Chromium is cached under the version of
-# @playwright/test, and the job uploads the traces of the failed tests.
-# The wallet's end to end tests run in the wallet's repository, against the demo of this one. The jobs read
-# the repository and write nothing to it. Each action is pinned to the commit of a release, since a tag can
-# be moved to other code after a review.
-# Public contributions run on isolated GitHub-hosted runners.
-name: Search bar independent review
-
+name: Search bar detailed reproduction
 on:
   push:
     branches: [ci/search-bar-waiting-question-review]
-
 permissions:
   contents: read
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
-  check:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          ref: eda8c2ff40164d1f80bd39403bf066274ee7828e
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 26
-          cache: npm
-      - run: npm ci
-      - run: npm audit --audit-level=high
-      - run: npm run lint
-      - run: npm run typecheck
-      - run: npm run build
-      - run: npm test
-      - run: npm run release:check
-      - run: npm run release:smoke
-
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          ref: eda8c2ff40164d1f80bd39403bf066274ee7828e
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 26
-          cache: npm
-      - run: npm ci
-      - run: npm run build
-      - run: npm run release:check
-      - run: npm run release:smoke
-      - run: npm test
-
-  e2e:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          ref: eda8c2ff40164d1f80bd39403bf066274ee7828e
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 26
-          cache: npm
-      - run: npm ci
-      - id: playwright
-        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
-      - id: browsers
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
-      - if: steps.browsers.outputs.cache-hit != 'true'
-        run: npx --no playwright install --with-deps chromium
-      # The cache holds the browser alone. The system libraries it needs come from apt on each run.
-      - if: steps.browsers.outputs.cache-hit == 'true'
-        run: npx --no playwright install-deps chromium
-      - run: npm run build -w packages
-      - name: Verify the targeted regression
-        run: npm run e2e -w @tensorpass/demo -- pendingQuestion.e2e.ts
-      - run: npm run e2e
-      - if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: demo-test-results
-          path: apps/demo/test-results
-          retention-days: 7
-
   upstream-regression:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -127,10 +31,28 @@ jobs:
       # The cache holds the browser alone. The system libraries it needs come from apt on each run.
       - if: steps.browsers.outputs.cache-hit == 'true'
         run: npx --no playwright install-deps chromium
-      - name: Restore only the two upstream production files
+      - name: Observe the field, answer, and mocked request before and after connecting
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const path = 'apps/demo/e2e/pendingQuestion.e2e.ts';
+          let source = readFileSync(path, 'utf8');
+          const assertion = "await expect(result.locator('.aic-question')).toHaveText('Your question: A calm book');";
+          if (source.split(assertion).length !== 3) throw new Error('The expected question checks changed');
+          source = source.replaceAll(assertion, assertion.replace('expect(', 'expect.soft('));
+          const anchor = "  await expect(field).toHaveValue('A thriller');";
+          if (!source.includes(anchor)) throw new Error('The observation point changed');
+          const observation = "  const observed = await page.evaluate(() => (window as unknown as PlayedWindow).asked);\n" +
+            "  console.log('Observed after connection:', await field.inputValue(), '|', await result.locator('.aic-answer').innerText(), '| first request:', observed[0]);";
+          writeFileSync(path, source.replace(anchor, `${anchor}\n${observation}`));
+          NODE
+      - name: Verify that the existing fix preserves the first request and the second draft
+        run: npm run build -w packages && npm run e2e -w @tensorpass/demo -- pendingQuestion.e2e.ts --grep 'text changed in the search bar'
+      - name: Restore upstream production code while keeping the regression test
         run: git restore --source=f45c26b18851b5b1c964292af4ea6dba6c3e4baa -- packages/react/src/modules/AiSearch.tsx packages/react/src/modules/parts/Conversation.tsx
       - run: npm run build -w packages
-      - name: Confirm the intended failure on the upstream source
+      - name: Verify missing question labels before and after answering on upstream
         shell: bash
         run: |
           set +e
@@ -139,6 +61,28 @@ jobs:
           set -e
           cat "$RUNNER_TEMP/upstream-search.log"
           test "$status" -eq 1
-          grep -F 'Your question: A calm book' "$RUNNER_TEMP/upstream-search.log"
-          grep -F 'element(s) not found' "$RUNNER_TEMP/upstream-search.log"
-          echo 'Confirmed the search card does not name the original waiting question on upstream.'
+          test "$(grep -Fc 'element(s) not found' "$RUNNER_TEMP/upstream-search.log")" -eq 2
+          grep -F 'Observed after connection: A thriller | The first answer. | first request:' "$RUNNER_TEMP/upstream-search.log" | grep -F 'A calm book'
+  merge-overlap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: eda8c2ff40164d1f80bd39403bf066274ee7828e
+      - name: Check both existing PRs for integration conflicts
+        shell: bash
+        run: |
+          for number in 1316 1497; do
+            git fetch --no-tags https://github.com/tensorpass/aiconnect.git "refs/pull/$number/head"
+            echo "PR #$number ($(git rev-parse FETCH_HEAD))"
+            if git merge-tree --write-tree HEAD FETCH_HEAD; then
+              echo 'No textual merge conflict.'
+            else
+              status=$?
+              test "$status" -eq 1
+              echo 'Textual merge conflict found.'
+            fi
+          done
