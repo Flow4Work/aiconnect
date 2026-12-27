@@ -19,7 +19,7 @@ import { DictationBar } from './parts/dictation/DictationBar.tsx';
 import { MicButton, useVoiceAvailable } from './parts/dictation/MicButton.tsx';
 import { useDictation } from './parts/dictation/useDictation.ts';
 import { ConnectStep } from './parts/ConnectStep.tsx';
-import { AnswerError, Suggestions } from './parts/Conversation.tsx';
+import { AnswerError, Question, Suggestions } from './parts/Conversation.tsx';
 import { ArrowIcon, CloseIcon, SearchIcon } from './parts/icons.tsx';
 import { ModuleAnalytics } from './parts/moduleAnalytics.ts';
 import { moduleClass } from './parts/moduleClass.ts';
@@ -36,17 +36,26 @@ import type { AiModuleProps } from './types.ts';
 export type AiSearchProps = Omit<AiModuleProps, 'title' | 'intro'>;
 
 // The answer's card: the answer, or the connection step while the question waits for it, then the
-// account that answers once the visitor's AI is connected, with the account menu, which opens upward.
-function SearchResult(view: TurnView & { chat: ModuleChat }) {
-  const { chat } = view;
+// account that answers once the visitor's AI is connected, with the account menu, which opens upward. When the bar's
+// text has moved on from the question the card shows, the card names that question, so the text in the bar and the
+// question being answered never read as the same one.
+function SearchResult(view: TurnView & { chat: ModuleChat; query: string }) {
+  const { chat, query } = view;
   const { state } = useAiConnect();
   const offersPlans = offersPlan(chat.refusal, state);
   const turn = chat.turns.at(-1);
-  if (!turn && !chat.pendingQuestion) {
+  const waiting = chat.pendingQuestion;
+  if (!turn && !waiting) {
     return null;
   }
+  const asked = turn ? turn.question : waiting?.text;
+  const movedOn = Boolean(asked) && query.trim() !== asked;
   return (
     <div className="aic-search-result" role="region" aria-live="polite" aria-busy={chat.busy}>
+      {movedOn ? (
+        <Question text={asked ?? ''} attachments={turn ? turn.attachments : waiting?.attachments}
+          unread={turn?.unread} />
+      ) : null}
       {turn ? (
         <TurnBody turn={turn} view={view} live={chat.busy} stopped={Boolean(turn.stopped)}
           linkAllowed={chat.linkAllowed} attachments={turn.attachments ?? []} />
@@ -164,8 +173,8 @@ export function AiSearch({ ref, ...props }: AiSearchProps) {
           <SearchBar bar={bar} input={input} chat={chat} started={started} placeholder={props.placeholder}
             analytics={props.analytics} voice={Boolean(props.attachments) && props.attachments?.voice !== false} />
           {started ? (
-            <SearchResult chat={chat} toolLabels={props.toolLabels} renderToolResults={props.renderToolResults}
-              approvalDetails={props.approvalDetails} />
+            <SearchResult chat={chat} query={bar.text} toolLabels={props.toolLabels}
+              renderToolResults={props.renderToolResults} approvalDetails={props.approvalDetails} />
           ) : <Suggestions items={props.suggestions} onPick={bar.search} />}
           {props.approval ? <ApprovalAlert chat={chat} labels={props.toolLabels} /> : null}
           <ModuleFoot credit={props.credit}>{props.footer}</ModuleFoot>

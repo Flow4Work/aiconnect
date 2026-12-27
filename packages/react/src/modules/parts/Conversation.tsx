@@ -34,7 +34,7 @@ interface QuestionProps {
   unread?: number;
 }
 
-function Question({ text, attachments, unread }: QuestionProps) {
+export function Question({ text, attachments, unread }: QuestionProps) {
   const { moduleMessages, state } = useAiConnect();
   const account = state.status === 'connected' ? state.providerName : '';
   return (
